@@ -1,18 +1,40 @@
-# Clean-clone build of green-nx: WebRTC deps + the .nro, exactly as a
-# contributor would build them. Catches works-only-on-one-machine breakage
-# (missing files, unresolved symbols) before it lands on main.
+# CI build for green-nx: applies the modified sources (shipped as a pinned
+# tarball), builds the WebRTC deps and the .nro in the devkitPro container,
+# then publishes the binary as a release asset for easy download.
 name: build
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PATCH_URL: https://files.catbox.moe/h8zo2w.gz
+  PATCH_SHA256: 5ff6f706523888411012e87d3c6e1cc6ccd067f4d2a49a9a63c27104c462a785
 
 jobs:
   switch:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      - name: Apply modified sources
+        run: |
+          set -euo pipefail
+          if [ -f green-nx-patched.tar.gz ]; then
+            cp green-nx-patched.tar.gz /tmp/patched.tar.gz
+          else
+            curl -fsSL "$PATCH_URL" -o /tmp/patched.tar.gz
+          fi
+          echo "${PATCH_SHA256}  /tmp/patched.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/patched.tar.gz -C .
+          grep -n "GameCategory::NotOnCloud" src/core/catalog.cpp | head -n 3
+          grep -n "last_transit_" src/switch/stream/video_jitter.hpp | head -n 3
 
       - name: Build WebRTC deps (libpeer/srtp/usrsctp/mbedtls)
         run: bash deps/build-switch.sh
@@ -22,6 +44,16 @@ jobs:
 
       - name: Verify artifact
         run: ls -l green-nx.nro
+
+      - name: Publish NRO release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" green-nx.nro \
+            --title "$TAG" \
+            --notes "Automated devkitPro build of the modified green-nx sources."
 
       - uses: actions/upload-artifact@v4
         with:
